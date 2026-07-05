@@ -10,22 +10,39 @@
 
 using std::string;
 
+constexpr int NAME_MAX_LENGTH = 30;
 constexpr int DEFAULT_PORT = 3726;
 constexpr size_t BUFFER_SIZE = 4096;
 
 std::atomic<bool> running{true};
 
-void receiveLoop(int socketFd) {
+int receiveMsg(int socketFd, char *buffer) {
+  ssize_t length = recv(socketFd, buffer, BUFFER_SIZE - 1, 0);
+  if (length <= 0) {
+    running = false;
+    std::cout << "\n[peer disconnected]\n";
+    return length;
+  }
+
+  buffer[length] = '\0';
+  return length;
+}
+
+void receiveLoop(int socketFd, string localName) {
   char buffer[BUFFER_SIZE];
+  ssize_t length = receiveMsg(socketFd, buffer);
+  if (length <= 0) {
+    return;
+  }
+  string peerName = buffer;
+
   while (running) {
-    ssize_t length = recv(socketFd, buffer, BUFFER_SIZE - 1, 0);
+    ssize_t length = receiveMsg(socketFd, buffer);
     if (length <= 0) {
-      std::cout << "\n[peer disconnected]\n";
-      running = false;
       break;
     }
-    buffer[length] = '\0';
-    std::cout << "\rpeer> " << buffer << "\nyou> " << std::flush;
+    std::cout << "\r" << peerName << "> " << buffer << "\n";
+    std::cout << localName << "> " << std::flush;
   }
 }
 
@@ -62,15 +79,14 @@ int startListening(int port) {
   socklen_t peerLength = sizeof(peerAddress);
   int connectedSocket =
       accept(serverSocket, (sockaddr *)&peerAddress, &peerLength);
+  close(serverSocket);
   if (connectedSocket < 0) {
     perror("accept");
-    close(serverSocket);
     exit(1);
   }
 
-  std::cout << "Peer connected\n";
+  std::cout << "Connected\n";
   std::cout << "Type '/exit' to exit the program\n";
-  close(serverSocket);
   return connectedSocket;
 }
 
@@ -102,9 +118,36 @@ int connectToPeer(string ip, int port) {
   return socketFd;
 }
 
+string getLocalName(cxxopts::ParseResult parsedArgs) {
+  if (parsedArgs.count("name")) {
+    return parsedArgs["name"].as<string>().substr(0, NAME_MAX_LENGTH);
+  }
+
+  string name;
+  std::cout << "Name parameter wasn't passed, max name length is " +
+                   std::to_string(NAME_MAX_LENGTH) +
+                   ", please provide name now: "
+            << std::flush;
+  while (true) {
+    std::getline(std::cin, name);
+    if (name.length() != 0) {
+      return name.substr(0, NAME_MAX_LENGTH);
+    }
+
+    std::cout << "Name can't be an empty string, please provide name now: "
+              << std::flush;
+  }
+
+  return name;
+}
+
 cxxopts::ParseResult parseArgs(int argc, char *argv[]) {
+  string nameDescription =
+      "Name that will be shown to the peer, max length is " +
+      std::to_string(NAME_MAX_LENGTH);
   cxxopts::Options options("p2pchat", "Peer to peer chat over TCP sockets");
-  options.add_options()("l,listen", "Listen for an incoming connection")(
+  options.add_options()("n,name", nameDescription, cxxopts::value<string>())(
+      "l,listen", "Listen for an incoming connection")(
       "c,connect", "Connect to a peer at given IP", cxxopts::value<string>())(
       "p,port", "Port to use",
       cxxopts::value<int>()->default_value(std::to_string(DEFAULT_PORT)))(
@@ -132,6 +175,7 @@ cxxopts::ParseResult parseArgs(int argc, char *argv[]) {
 int main(int argc, char *argv[]) {
   auto parsedArgs = parseArgs(argc, argv);
 
+  string localName = getLocalName(parsedArgs);
   int port = parsedArgs["port"].as<int>();
   int socketFd;
 
@@ -141,11 +185,13 @@ int main(int argc, char *argv[]) {
     socketFd = connectToPeer(parsedArgs["connect"].as<string>(), port);
   }
 
-  std::thread receiveThread(receiveLoop, socketFd);
+  std::thread receiveThread(receiveLoop, socketFd, localName);
 
-  string line;
-  std::cout << "you> " << std::flush;
-  while (running && std::getline(std::cin, line)) {
+  string line = localName; // name as first message
+  do {
+    if (!running) {
+      break;
+    }
     ssize_t sent = send(socketFd, line.c_str(), line.size(), 0);
     if (sent < 0) {
       perror("send");
@@ -154,8 +200,8 @@ int main(int argc, char *argv[]) {
     if (line == "/exit") {
       break;
     }
-    std::cout << "you> " << std::flush;
-  }
+    std::cout << localName << "> " << std::flush;
+  } while (std::getline(std::cin, line));
 
   running = false;
   shutdown(socketFd, SHUT_RDWR); // otherwise receiving thread is blocked
