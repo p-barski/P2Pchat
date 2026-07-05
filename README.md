@@ -1,4 +1,4 @@
-Peer to peer chat over TCP sockets
+Peer to peer chat over TCP sockets. Works only with IPv4.
 
 ### Building:
 
